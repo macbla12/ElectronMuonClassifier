@@ -35,27 +35,18 @@ def load(path):
     with uproot.open(path) as f:
         return f["MLDataTree"].arrays(library="pd")
 
-df_Electron = load("../Classifiers/MLData3TypeMCElectronFull.root")
-df_Muon = load("../Classifiers/MLData3TypeMCMuonFull.root")
-df_Electron_Background = load("../Classifiers/MLData3TypeMCElectronBackground.root")
-df_Muon_Background = load("../Classifiers/MLData3TypeMCMuonBackground.root")
-df_Pion = load("../Classifiers/MLData3TypeMCPionFull.root")  
+df_Electron = load("../Classifiers/MLData3TypeMCElectronBackground.root")
+df_Muon = load("../Classifiers/MLData3TypeMCMuonBackground.root")
+df_Pion = load("../Classifiers/MLData3TypeDataPionSS.root")  
 df = pd.concat(
-    [df_Electron, df_Muon, df_Electron_Background, df_Muon_Background, df_Pion],
+    [df_Electron, df_Muon, df_Pion],
     ignore_index=True
 )
 
 print("Liczba czastek w klasach:")
 print(df[TARGET].value_counts().sort_index())
 
-eta_values = {
-    0: 'FullRange',
-    1: '<1.0',
-    2: '1.0-1.5',
-    3: '1.5-2.5'
-}
-
-features_list = ['Cal_FVariable', 'Cal_EMprop', 'Cal_Lambda', 'Cal_Lambda2', 'Cal_Radius']
+features_list = ['Cal_FVariable', 'Cal_EMprop', 'Cal_Lambda', 'Cal_Lambda2', 'Cal_Radius', 'EtaTrack','PtTrack']
 
 # ========================
 # Splitting dataset to train and test
@@ -105,85 +96,73 @@ with open("../ONNX/RFMuonElectronPion.onnx", "wb") as fo:
 # ========================
 reports = {}
 with PdfPages("Plots/Classifier/MCRF_3Class.pdf") as pdf:
+    print(f"\n=== Testing on full test range ===")
 
-    for eta in range(4):
-        eta_name = eta_values[eta]
-        print(f"\n=== Testing for EtaRange = {eta_name} ===")
+    X_test = df_test[features_list]
+    y_test = df_test[TARGET].astype(int).values
 
-        if eta == 0:
-            df_eta = df_test.copy()
-        else:
-            df_eta = df_test[df_test['EtaRange'] == eta].copy()
+    y_pred = rf.predict(X_test)
+    y_proba = rf.predict_proba(X_test)   # shape (N, 3)
+    acc = accuracy_score(y_test, y_pred)
+    print(f"Number of Leptons/Hadrons: {len(df_test)}")
+    print(f"Accuracy Test:    {acc:.4f}")
 
-        if len(df_eta) == 0:
+    reports["Full test range"] = classification_report(
+        y_test, y_pred, labels=CLASS_LABELS,
+        target_names=CLASS_NAMES, zero_division=0
+    )
+
+    fig, axes = plt.subplots(2, 3, figsize=(22, 12))
+    fig.suptitle(
+        f'TEST DATA - Accuracy: {acc:.3f}',
+        fontsize=16, fontweight='bold'
+    )
+
+    # 1. Confusion Matrix (3x3)
+    cm = confusion_matrix(y_test, y_pred, labels=CLASS_LABELS, normalize='true')
+    sns.heatmap(cm, annot=True, fmt='.2%', ax=axes[0, 0], cmap='Blues',
+                xticklabels=CLASS_NAMES, yticklabels=CLASS_NAMES)
+    axes[0, 0].set_xlabel('Predicted')
+    axes[0, 0].set_ylabel('True')
+    axes[0, 0].set_title('Confusion Matrix')
+
+    # 2. ROC One-vs-Rest
+    y_bin = label_binarize(y_test, classes=CLASS_LABELS)
+    for k, name in enumerate(CLASS_NAMES):
+        if y_bin[:, k].sum() == 0 or y_bin[:, k].sum() == len(y_bin):
             continue
+        fpr, tpr, _ = roc_curve(y_bin[:, k], y_proba[:, k])
+        axes[0, 1].plot(fpr, tpr, lw=2, color=CLASS_COLORS[k],
+                        label=f'{name} vs rest (AUC = {auc(fpr, tpr):.4f})')
+    axes[0, 1].plot([0, 1], [0, 1], 'k--')
+    axes[0, 1].set_xlabel('False Positive Rate')
+    axes[0, 1].set_ylabel('True Positive Rate')
+    axes[0, 1].set_title('ROC Curves (One-vs-Rest)')
+    axes[0, 1].legend(loc='lower right')
 
-        print(f"Number of Leptons/Hadrons: {len(df_eta)}")
+    # 3. Feature Importance
+    importances = rf.feature_importances_
+    axes[0, 2].bar(features_list, importances)
+    axes[0, 2].set_title('Feature Importance')
+    axes[0, 2].tick_params(axis='x', rotation=45)
 
-        X_test = df_eta[features_list]
-        y_test = df_eta[TARGET].astype(int).values
+    # 4-6. Classifier response: P(klasa k) dla kazdej prawdziwej klasy
+    for k, name in enumerate(CLASS_NAMES):
+        ax = axes[1, k]
+        for j, true_name in enumerate(CLASS_NAMES):
+            mask = y_test == CLASS_LABELS[j]
+            if mask.sum() == 0:
+                continue
+            ax.hist(y_proba[mask, k], bins=25, range=(0, 1), density=True,
+                    alpha=0.5, label=f'True {true_name}',
+                    color=CLASS_COLORS[j], hatch=CLASS_HATCH[j])
+        ax.set_xlabel(f'P({name})')
+        ax.set_title(f'Classifier Response: P({name})')
+        ax.legend(loc='upper center')
 
-        y_pred = rf.predict(X_test)
-        y_proba = rf.predict_proba(X_test)   # shape (N, 3)
-        acc = accuracy_score(y_test, y_pred)
-        print(f"Accuracy Test:    {acc:.4f}")
-
-        reports[f"EtaRange = {eta_name}"] = classification_report(
-            y_test, y_pred, labels=CLASS_LABELS,
-            target_names=CLASS_NAMES, zero_division=0
-        )
-
-        fig, axes = plt.subplots(2, 3, figsize=(22, 12))
-        fig.suptitle(
-            f'EtaRange = {eta_name} (TEST DATA) - Accuracy: {acc:.3f}',
-            fontsize=16, fontweight='bold'
-        )
-
-        # 1. Confusion Matrix (3x3)
-        cm = confusion_matrix(y_test, y_pred, labels=CLASS_LABELS, normalize='true')
-        sns.heatmap(cm, annot=True, fmt='.2%', ax=axes[0, 0], cmap='Blues',
-                    xticklabels=CLASS_NAMES, yticklabels=CLASS_NAMES)
-        axes[0, 0].set_xlabel('Predicted')
-        axes[0, 0].set_ylabel('True')
-        axes[0, 0].set_title('Confusion Matrix')
-
-        # 2. ROC One-vs-Rest
-        y_bin = label_binarize(y_test, classes=CLASS_LABELS)
-        for k, name in enumerate(CLASS_NAMES):
-            if y_bin[:, k].sum() == 0 or y_bin[:, k].sum() == len(y_bin):
-                continue  # brak pozytywow lub negatywow w tym przedziale eta
-            fpr, tpr, _ = roc_curve(y_bin[:, k], y_proba[:, k])
-            axes[0, 1].plot(fpr, tpr, lw=2, color=CLASS_COLORS[k],
-                            label=f'{name} vs rest (AUC = {auc(fpr, tpr):.4f})')
-        axes[0, 1].plot([0, 1], [0, 1], 'k--')
-        axes[0, 1].set_xlabel('False Positive Rate')
-        axes[0, 1].set_ylabel('True Positive Rate')
-        axes[0, 1].set_title('ROC Curves (One-vs-Rest)')
-        axes[0, 1].legend(loc='lower right')
-
-        # 3. Feature Importance
-        importances = rf.feature_importances_
-        axes[0, 2].bar(features_list, importances)
-        axes[0, 2].set_title('Feature Importance')
-        axes[0, 2].tick_params(axis='x', rotation=45)
-
-        # 4-6. Classifier response: P(klasa k) dla kazdej prawdziwej klasy
-        for k, name in enumerate(CLASS_NAMES):
-            ax = axes[1, k]
-            for j, true_name in enumerate(CLASS_NAMES):
-                mask = y_test == CLASS_LABELS[j]
-                if mask.sum() == 0:
-                    continue
-                ax.hist(y_proba[mask, k], bins=25, range=(0, 1), density=True,
-                        alpha=0.5, label=f'True {true_name}',
-                        color=CLASS_COLORS[j], hatch=CLASS_HATCH[j])
-            ax.set_xlabel(f'P({name})')
-            ax.set_title(f'Classifier Response: P({name})')
-            ax.legend(loc='upper center')
-
-        plt.tight_layout()
-        pdf.savefig(fig, bbox_inches='tight')
-        plt.close(fig)
+    plt.tight_layout()
+    pdf.savefig(fig, bbox_inches='tight')
+    plt.close(fig)
 
     # Correlation matrix
     fig2 = plt.figure(figsize=(10, 8))

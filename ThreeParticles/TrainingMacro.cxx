@@ -34,7 +34,6 @@ constexpr double kRad2Deg      = 180. / TMath::Pi();
 constexpr double kMaxTrackEta = 2.5;
 constexpr double kMinTrackPt  = 1.0;   // GeV
 constexpr double kMaxD0       = 1.0;   // jednostka taka jak w gałęzi track_d0 (zwykle mm)
-constexpr double kMaxPairPt   = 0.2;   // GeV
 constexpr double kMaxPairMass = 3.5;   // GeV
 constexpr double kMinPairMass = 2.0;   // GeV
 
@@ -55,8 +54,6 @@ struct Sample {
 };
 
 const std::vector<Sample> kSamples = {
-    {"../Data/mc_jpsi_ee.root",         "MCElectronFull",       0},
-    {"../Data/mc_jpsi_mumu.root",       "MCMuonFull",           1 },
     {"../Data/mc_ee_background.root",   "MCElectronBackground", 0},
     {"../Data/mc_mumu_background.root", "MCMuonBackground",     1 },
 };
@@ -66,7 +63,7 @@ const std::vector<Sample> kSamples = {
 // ----------------------------------------------------------------------------
 struct MLRow {
     Float_t fVariable = 0, emProb = 0, lambda = 0, lambda2 = 0, radius = 0;
-    Float_t etaRange = 0;
+    Float_t etaTrack = 0, ptTrack = 0;
     Int_t   ParticleType = 0;
 };
 
@@ -77,7 +74,8 @@ void BookMLBranches(TTree& t, MLRow& r)
     t.Branch("Cal_Lambda",      &r.lambda,    "Cal_Lambda/F");
     t.Branch("Cal_Lambda2",     &r.lambda2,   "Cal_Lambda2/F");
     t.Branch("Cal_Radius",      &r.radius,    "Cal_Radius/F");
-    t.Branch("EtaRange",        &r.etaRange,  "EtaRange/F");
+    t.Branch("EtaTrack",        &r.etaTrack,  "EtaTrack/F");
+    t.Branch("PtTrack",           &r.ptTrack,   "PtTrack/F");
     t.Branch("ParticleType",    &r.ParticleType, "ParticleType/I");
 }
 
@@ -109,12 +107,19 @@ struct TrackReaders {
           Loose(r, "track_is_LoosePrimary") {}
 };
 
+inline double DeltaR(double eta1, double phi1, double eta2, double phi2)
+{
+    const double dEta = eta1 - eta2;
+    const double dPhi = TVector2::Phi_mpi_pi(phi1 - phi2);
+    return TMath::Sqrt(dEta * dEta + dPhi * dPhi);
+}
+
 // ----------------------------------------------------------------------------
 // Histograms (one set per sample; each sample contains either electrons or muons)
 // ----------------------------------------------------------------------------
 struct Hists {
     // Pair
-    TH1D *dimass, *pairPt, *rapidity, *dPhi;
+    TH1D *dimass, *pairPt, *rapidity, *dPhi, *pairDr;
     // Lepton
     TH1D *lepE, *lepEta, *lepPt, *lepPhi;
     // Track
@@ -122,7 +127,7 @@ struct Hists {
     // Topoclusters
     TH1D *nTopo, *perp, *fVar, *emProb, *lambda, *lambda2, *radius;
     // Other
-    TH1D *etaRange , *hDR;
+    TH1D *hDR;
 
     TH2D *hDEtaDPhi;
 
@@ -161,7 +166,6 @@ struct Hists {
         hDEtaDPhi = new TH2D(prefix + "_dEta_dPhi", "Track - cluster;#Delta#eta;#Delta#phi;Clusters",
                                60, -kMatchDeltaR, kMatchDeltaR, 60, -kMatchDeltaR, kMatchDeltaR);
 
-        etaRange = book("etaRange", "|#eta| range;range;Leptons", 3, 0.5, 3.5);
     }
 
     void FillCluster(const ClusterVars& c)
@@ -198,13 +202,13 @@ struct TopoReaders {
         for (int i = 0; i < int(pt.GetSize()); ++i) {
             if (TMath::Abs(eta[i]) >= kMaxClusterEta || pt[i] <= kMinClusterPt) continue;
 
-            const double dPhi = TMath::Abs(TVector2::Phi_mpi_pi(lep.Phi() - phi[i]));
+            const double dPhi = TVector2::Phi_mpi_pi(lep.Phi() - phi[i]);
             const double dEta = lep.Eta() - eta[i];
             const double dR   = TMath::Sqrt(dEta * dEta + dPhi * dPhi);
             h.hDEtaDPhi->Fill(dEta, dPhi);
             h.hDR->Fill(dR);
 
-            if (dR >= kMatchDeltaR || !pass[i]) continue;
+            if (dR >= kMatchDeltaR) continue;
 
             ++c.nMatched;
             if (pt[i] > c.pt) { c.pt = pt[i]; best = i; }
@@ -283,7 +287,7 @@ void ProcessSample(const Sample& s)
 
         // --- pair selection --- (bez zmian)
         const TLorentzVector pair = p4[0] + p4[1];
-        if (pair.Perp() >= kMaxPairPt || pair.M() >= kMaxPairMass || pair.M() < kMinPairMass) continue;
+        if (pair.M() >= kMaxPairMass || pair.M() < kMinPairMass) continue;
 
         h.pairPt->Fill(pair.Perp());
         h.rapidity->Fill(pair.Rapidity());
@@ -313,11 +317,11 @@ void ProcessSample(const Sample& s)
             row.lambda    = c.lambda;
             row.lambda2   = c.lambda2;
             row.radius    = c.radius;
-            row.etaRange  = EtaBin(lep.Eta());
+            row.etaTrack  = lep.Eta();
+            row.ptTrack   = lep.Pt();
             row.ParticleType = s.ParticleType;
 
             mlTree->Fill();
-            h.etaRange->Fill(row.etaRange);
             ++nLeptons;
         }
     }

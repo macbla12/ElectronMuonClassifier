@@ -1,6 +1,6 @@
 // ============================================================================
 //  MCAnalysis.C
-//  Select pionton pairs (J/psi -> ee / mumu + backgrounds) from MC.
+//  Select lepton pairs (J/psi -> ee / mumu + backgrounds) from MC.
 //  Per-sample output:
 //    - ../Data/MLData<name>.root          : MLDataTree for machine learning
 //    - Plots/Control/<name>_hists.root    : control histograms
@@ -27,13 +27,12 @@ namespace {
 // ----------------------------------------------------------------------------
 // Constants and selection criteria
 // ----------------------------------------------------------------------------
-constexpr double kPionMass     = 0.13957018;   // GeV
+constexpr double kPionMass     = 0.13957018;     // GeV
 constexpr double kRad2Deg      = 180. / TMath::Pi();
 
 constexpr double kMaxTrackEta = 2.5;
 constexpr double kMinTrackPt  = 1.0;   // GeV
 constexpr double kMaxD0       = 1.0;   // jednostka taka jak w gałęzi track_d0 (zwykle mm)
-constexpr double kMaxPairPt   = 0.2;   // GeV
 constexpr double kMaxPairMass = 3.5;   // GeV
 constexpr double kMinPairMass = 2.0;   // GeV
 
@@ -41,9 +40,8 @@ constexpr double kMinPairMass = 2.0;   // GeV
 constexpr double kMaxClusterEta = 4.9;
 constexpr double kMinClusterPt  = 0.1; // GeV
 
-constexpr double kMatchDeltaR     = 0.8;   // track <-> topocluster matching
-constexpr double kMaxTruthMatchDR = 0.1;   // track <-> truth pion matching
-constexpr int    kLogEvery        = 300000;
+constexpr double kMatchDeltaR = 0.8;   // track <-> topocluster matching
+constexpr int    kLogEvery    = 300000;
 
 // ----------------------------------------------------------------------------
 // Sample description
@@ -51,11 +49,11 @@ constexpr int    kLogEvery        = 300000;
 struct Sample {
     TString file;
     TString name;
-    int    ParticleType;  
+    int    ParticleType;
 };
 
 const std::vector<Sample> kSamples = {
-    {"../Data/mc_various_particles.root","MCPionFull",  2},
+    {"../Data/data23_2trk_moreTCvars.root",   "DataPionSS", 2},
 };
 
 // ----------------------------------------------------------------------------
@@ -63,8 +61,8 @@ const std::vector<Sample> kSamples = {
 // ----------------------------------------------------------------------------
 struct MLRow {
     Float_t fVariable = 0, emProb = 0, lambda = 0, lambda2 = 0, radius = 0;
-    Float_t etaRange = 0;
-    Int_t  ParticleType = -1;
+    Float_t etaTrack = 0, ptTrack = 0;
+    Int_t   ParticleType = 0;
 };
 
 void BookMLBranches(TTree& t, MLRow& r)
@@ -74,10 +72,17 @@ void BookMLBranches(TTree& t, MLRow& r)
     t.Branch("Cal_Lambda",      &r.lambda,    "Cal_Lambda/F");
     t.Branch("Cal_Lambda2",     &r.lambda2,   "Cal_Lambda2/F");
     t.Branch("Cal_Radius",      &r.radius,    "Cal_Radius/F");
-    t.Branch("EtaRange",        &r.etaRange,  "EtaRange/F");
+    t.Branch("EtaTrack",        &r.etaTrack,  "EtaTrack/F");
+    t.Branch("PtTrack",           &r.ptTrack,   "PtTrack/F");
     t.Branch("ParticleType",    &r.ParticleType, "ParticleType/I");
 }
 
+inline double DeltaR(double eta1, double phi1, double eta2, double phi2)
+{
+    const double dEta = eta1 - eta2;
+    const double dPhi = TVector2::Phi_mpi_pi(phi1 - phi2);
+    return TMath::Sqrt(dEta * dEta + dPhi * dPhi);
+}
 // ----------------------------------------------------------------------------
 // Calorimeter variables for the matched topocluster
 // (if no match is found: found=false, all variables are -1)
@@ -98,7 +103,7 @@ struct TrackReaders {
     TTreeReaderArray<bool>  TriggerPass, Loose;
 
     explicit TrackReaders(TTreeReader& r)
-        : eta(r, "track_eta"), phi(r, "track_phi"), pt(r, "track_pt"), 
+        : eta(r, "track_eta"), phi(r, "track_phi"), pt(r, "track_pt"),
           pixeldEdX(r, "track_PixeldEdX"), pixelHits(r, "track_PixelHits"),
           sctHits(r, "track_SCTHits"), trtHits(r, "track_TRTHits"), d0(r, "track_d0"),
           charge(r, "track_charge"),
@@ -106,27 +111,20 @@ struct TrackReaders {
           Loose(r, "track_is_LoosePrimary") {}
 };
 
-struct MCReaders {
-    TTreeReaderArray<float> Eta, Phi, Pt;
-    TTreeReaderArray<int>   PDG;
-
-    explicit MCReaders(TTreeReader& r)
-        : Pt(r, "truth_pion_pt"), Eta(r, "truth_pion_eta"), Phi(r, "truth_pion_phi"), PDG(r, "truth_pion_pdg") {}
-};
-
 // ----------------------------------------------------------------------------
 // Histograms (one set per sample; each sample contains either electrons or muons)
 // ----------------------------------------------------------------------------
 struct Hists {
-    // pion
-    TH1D *pionE, *pionEta, *pionPt, *pionPhi, *MCcharge;
+    // Pair
+    TH1D *dimass, *pairPt, *rapidity, *dPhi, *pairDr;
+    // Lepton
+    TH1D *lepE, *lepEta, *lepPt, *lepPhi;
     // Track
-    TH1D *pixelHits, *trtHits, *sctHits, *pixeldEdX, *trackCharge;
+    TH1D *pixelHits, *trtHits, *sctHits, *pixeldEdX;
     // Topoclusters
     TH1D *nTopo, *perp, *fVar, *emProb, *lambda, *lambda2, *radius;
     // Other
-    TH1D *etaRange , *hDR, *truthCount;
-    TH1D *REtaPhiHist;
+    TH1D *hDR;
 
     TH2D *hDEtaDPhi;
 
@@ -137,35 +135,35 @@ struct Hists {
         };
         const double pi = TMath::Pi();
 
-        truthCount  = book("truthCount", "Truth pions per event;N_{truth #pi};Events", 11, -0.5, 10.5);
-        REtaPhiHist = book("REtaPhiHist", "REtaPhiHist;#DeltaR(track, truth);Tracks", 100, 0, 8);
-        MCcharge   = book("MCcharge",   "MC charge;Q;pions",    100, -1.5, 1.5);
-        pionE   = book("pionE",   "pion energy;E [GeV];pions",    50, 0, 6);
-        pionEta = book("pionEta", "pion #eta;#eta;pions",         50, -3, 3);
-        pionPt  = book("pionPt",  "pion p_{T};p_{T} [GeV];pions", 50, 0, 1.8);
-        pionPhi = book("pionPhi", "pion #phi;#phi;pions",         30, -pi, pi);
-        pionPhi->SetMinimum(0);
+        dimass   = book("dimass",   "Lepton pair mass;M_{ll} [GeV];Events",        50, 2, 3.5);
+        pairPt   = book("pairPt",   "Pair p_{T};p_{T}^{ll} [GeV];Events",          50, 0, 0.2);
+        pairDr = book("pairDr", "Pair #DeltaR;#DeltaR;Events", 500, 0, 6);
+        rapidity = book("rapidity", "Pair rapidity;y_{ll};Events",                 50, -3, 3);
+        dPhi     = book("dPhi",     "#Delta#phi of tracks;#Delta#phi [deg];Events", 40, 160, 180);
+
+        lepE   = book("lepE",   "Lepton energy;E [GeV];Leptons",    50, 0, 6);
+        lepEta = book("lepEta", "Lepton #eta;#eta;Leptons",         50, -3, 3);
+        lepPt  = book("lepPt",  "Lepton p_{T};p_{T} [GeV];Leptons", 50, 0, 1.8);
+        lepPhi = book("lepPhi", "Lepton #phi;#phi;Leptons",         30, -pi, pi);
+        lepPhi->SetMinimum(0);
 
         pixelHits = book("pixelHits", "Pixel hits;N_{pixel};Tracks", 11, -0.5, 10.5);
         trtHits   = book("trtHits",   "TRT hits;N_{TRT};Tracks",     51, -1, 50);
-        trackCharge   = book("trackCharge",   "Track charge;Q;Tracks",     100, -1.5, 1.5);
-
         sctHits   = book("sctHits",   "SCT hits;N_{SCT};Tracks",     12, 2.5, 14.5);
         pixeldEdX = book("pixeldEdX", "Pixel dE/dx;dE/dx;Tracks",   100, 0, 2);
 
-        nTopo   = book("nTopo",   "Number of topoclusters;N;pions",           15, -0.5, 14.5);
-        perp    = book("perp",    "Cluster p_{T};p_{T};pions",              100, 0, 3.5);
-        fVar    = book("fVar",    "F variable;F;pions",                     100, 0, 4);
-        emProb  = book("emProb",  "EM calorimeter probability;P_{EM};pions", 40, -0.1, 1.1);
-        lambda  = book("lambda",  "Cluster #lambda;#lambda;pions",           40, 0, 4);
-        lambda2 = book("lambda2", "Cluster #lambda_{2};#lambda_{2};pions",   40, 0, 600);
-        radius  = book("radius",  "Cluster radius;R;pions",                  40, 0, 100);
+        nTopo   = book("nTopo",   "Number of topoclusters;N;Leptons",           15, -0.5, 14.5);
+        perp    = book("perp",    "Cluster p_{T};p_{T};Leptons",              100, 0, 3.5);
+        fVar    = book("fVar",    "F variable;F;Leptons",                     100, 0, 4);
+        emProb  = book("emProb",  "EM calorimeter probability;P_{EM};Leptons", 40, -0.1, 1.1);
+        lambda  = book("lambda",  "Cluster #lambda;#lambda;Leptons",           40, 0, 4);
+        lambda2 = book("lambda2", "Cluster #lambda_{2};#lambda_{2};Leptons",   40, 0, 600);
+        radius  = book("radius",  "Cluster radius;R;Leptons",                  40, 0, 100);
         
         hDR = book("dR", "#DeltaR(track, cluster), all clusters passing the cut;#DeltaR;Clusters", 120, 0, 6);
         hDEtaDPhi = new TH2D(prefix + "_dEta_dPhi", "Track - cluster;#Delta#eta;#Delta#phi;Clusters",
                                60, -kMatchDeltaR, kMatchDeltaR, 60, -kMatchDeltaR, kMatchDeltaR);
 
-        etaRange = book("etaRange", "|#eta| range;range;pions", 3, 0.5, 3.5);
     }
 
     void FillCluster(const ClusterVars& c)
@@ -193,8 +191,8 @@ struct TopoReaders {
           emProb(r, "topo_cluster_EM_prob"), pass(r, "topo_cluster_pass_sig_cut") {}
 
     // Finds clusters passing the signal selection within dR < kMatchDeltaR of
-    // the pion and selects the one with the highest pT.
-    ClusterVars Match(const TLorentzVector& pion, Hists& h) const
+    // the lepton and selects the one with the highest pT.
+    ClusterVars Match(const TLorentzVector& lep, Hists& h) const
     {
         ClusterVars c;
         int best = -1;
@@ -202,13 +200,13 @@ struct TopoReaders {
         for (int i = 0; i < int(pt.GetSize()); ++i) {
             if (TMath::Abs(eta[i]) >= kMaxClusterEta || pt[i] <= kMinClusterPt) continue;
 
-            const double dPhi = TVector2::Phi_mpi_pi(pion.Phi() - phi[i]);
-            const double dEta = pion.Eta() - eta[i];
+            const double dPhi = TVector2::Phi_mpi_pi(lep.Phi() - phi[i]);
+            const double dEta = lep.Eta() - eta[i];
             const double dR   = TMath::Sqrt(dEta * dEta + dPhi * dPhi);
             h.hDEtaDPhi->Fill(dEta, dPhi);
             h.hDR->Fill(dR);
 
-            if (dR >= kMatchDeltaR || !pass[i]) continue;
+            if (dR >= kMatchDeltaR) continue;
 
             ++c.nMatched;
             if (pt[i] > c.pt) { c.pt = pt[i]; best = i; }
@@ -216,7 +214,7 @@ struct TopoReaders {
 
         if (best >= 0) {
             c.found   = true;
-            c.f       = pt[best] / pion.Perp();
+            c.f       = pt[best] / lep.Perp();
             c.em      = emProb[best];
             c.lambda  = lambda[best];
             c.lambda2 = lambda2[best];
@@ -231,13 +229,6 @@ inline int EtaBin(double eta)
 {
     const double a = TMath::Abs(eta);
     return a < 1.0 ? 1 : (a < 1.5 ? 2 : 3);
-}
-
-inline double DeltaR(double eta1, double phi1, double eta2, double phi2)
-{
-    const double dEta = eta1 - eta2;
-    const double dPhi = TVector2::Phi_mpi_pi(phi1 - phi2);
-    return TMath::Sqrt(dEta * dEta + dPhi * dPhi);
 }
 
 // ----------------------------------------------------------------------------
@@ -263,83 +254,81 @@ void ProcessSample(const Sample& s)
     chain.Add(s.file);
     TTreeReader reader(&chain);
     TrackReaders trk(reader);
-    MCReaders TruthPion(reader);
     TopoReaders  topo(reader);
 
-    // For muons, reject pions without a matched cluster.
+    // For muons, reject leptons without a matched cluster.
     // This selection was previously commented out for electrons, so it remains disabled.
     const bool requireCluster = true;
 
-    long nEvents = 0, npions = 0, nTotalTruthPions = 0;
+    long nEvents = 0, nLeptons = 0;
 
     while (reader.Next()) {
         if (++nEvents % kLogEvery == 0)
             std::cout << "Processing " << nEvents << " event..." << std::endl;
 
-        // --- MC selection & count ---
-        int nTruthPions = 0;
+        // --- track selection ---
+        //if (!trk.TriggerPass[0]) continue; //For now trigger in MC are disabled
 
-        for (int m = 0; m < int(TruthPion.Pt.GetSize()); ++m) {
-            if (TruthPion.Pt[m] > 1.0) ++nTruthPions;
-            //cout<<TruthPion.PDG[m]<<endl;
-            h.MCcharge->Fill(TruthPion.PDG[m]/211);
-        }
-        h.truthCount->Fill(nTruthPions);
-        nTotalTruthPions += nTruthPions;
-
-        if (nTruthPions == 0) continue;
-
-        // --- track selection & matching against all truth pions in event ---
+        int idx[2] = {-1, -1};
+        int nSel = 0;
         for (int i = 0; i < int(trk.pt.GetSize()); ++i) {
             if (TMath::Abs(trk.eta[i]) >= kMaxTrackEta || trk.pt[i] <= kMinTrackPt) continue;
             if (TMath::Abs(trk.d0[i]) >= kMaxD0 || !trk.Loose[i]) continue;
+            if (nSel < 2) idx[nSel] = i;
+            ++nSel;
+        }
+        if (nSel != 2) continue;                                  
+        if (trk.charge[idx[0]] != trk.charge[idx[1]]) continue;  
 
-            double bestDR = 1e9;
-            for (int m = 0; m < int(TruthPion.Pt.GetSize()); ++m) {
-                if (TruthPion.Pt[m] <= 1.0) continue;
-                const double dR = DeltaR(trk.eta[i], trk.phi[i], TruthPion.Eta[m], TruthPion.Phi[m]);
-                h.REtaPhiHist->Fill(dR);
-                if (dR < bestDR) bestDR = dR;
-            }
+        TLorentzVector p4[2];
+        for (int k = 0; k < 2; ++k) p4[k].SetPtEtaPhiM(trk.pt[idx[k]], trk.eta[idx[k]], trk.phi[idx[k]], mass);
 
-            if (bestDR > kMaxTruthMatchDR) continue;
+        // --- pair selection --- (bez zmian)
+        const TLorentzVector pair = p4[0] + p4[1];
+        if (pair.M() >= kMaxPairMass || pair.M() < kMinPairMass) continue;
 
-            TLorentzVector Pion4;
-            Pion4.SetPtEtaPhiM(trk.pt[i], trk.eta[i], trk.phi[i], mass);
+        h.pairPt->Fill(pair.Perp());
+        h.pairDr->Fill(DeltaR(p4[0].Eta(), p4[0].Phi(), p4[1].Eta(), p4[1].Phi()));
+        h.rapidity->Fill(pair.Rapidity());
+        h.dimass->Fill(pair.M());
+        h.dPhi->Fill(TMath::Abs(p4[0].DeltaPhi(p4[1])) * kRad2Deg);
 
-            h.pixeldEdX->Fill(trk.pixeldEdX[i]);
-            h.pixelHits->Fill(trk.pixelHits[i]);
-            h.sctHits->Fill(trk.sctHits[i]);
-            h.trtHits->Fill(trk.trtHits[i]);
-            h.trackCharge->Fill(trk.charge[i]);
-            h.pionE->Fill(Pion4.E());
-            h.pionEta->Fill(Pion4.Eta());
-            h.pionPt->Fill(Pion4.Pt());
-            h.pionPhi->Fill(Pion4.Phi());
+        // --- leptons ---
+        for (int i = 0; i < 2; ++i) {
+            const TLorentzVector& lep = p4[i];
+            const int t = idx[i];
 
-            const ClusterVars c = topo.Match(Pion4, h);
+            h.pixeldEdX->Fill(trk.pixeldEdX[t]);
+            h.pixelHits->Fill(trk.pixelHits[t]);
+            h.sctHits->Fill(trk.sctHits[t]);
+            h.trtHits->Fill(trk.trtHits[t]);
+            h.lepE->Fill(lep.E());
+            h.lepEta->Fill(lep.Eta());
+            h.lepPt->Fill(lep.Pt());
+            h.lepPhi->Fill(lep.Phi());
+
+            const ClusterVars c = topo.Match(lep, h);
             h.FillCluster(c);
             if (requireCluster && !c.found) continue;
 
-            row.fVariable    = c.f;
-            row.emProb       = c.em;
-            row.lambda       = c.lambda;
-            row.lambda2      = c.lambda2;
-            row.radius       = c.radius;
-            row.etaRange     = EtaBin(Pion4.Eta());
+            row.fVariable = c.f;
+            row.emProb    = c.em;
+            row.lambda    = c.lambda;
+            row.lambda2   = c.lambda2;
+            row.radius    = c.radius;
+            row.etaTrack  = lep.Eta();
+            row.ptTrack   = lep.Pt();
             row.ParticleType = s.ParticleType;
 
             mlTree->Fill();
-            h.etaRange->Fill(row.etaRange);
-            ++npions;
+            ++nLeptons;
         }
     }
 
     std::cout << "===========================\n"
               << "End of file: " << s.name << "\n"
               << "Number of events: " << nEvents << "\n"
-              << "Number of truth pions (pT > 1 GeV): " << nTotalTruthPions << "\n"
-              << "Number of pions: " << npions << "\n"
+              << "Number of pions: " << nLeptons << "\n"
               << "===========================" << std::endl;
 
     // --- save output ---
