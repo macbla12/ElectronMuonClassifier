@@ -57,6 +57,15 @@ const std::vector<Sample> kSamples = {
     {"../Data/mc_ee_background.root",   "MCElectronBackground", 0},
     {"../Data/mc_mumu_background.root", "MCMuonBackground",     1 },
 };
+const std::vector<Sample> kSamples = {
+    //{"../Data/data23_2trk_moreTCvars.root",     "Data",       true},
+    {"../Data/NewJPsiElEl.root",         "MCNewElectronFull",       0},
+    {"../Data/NewJPsiMuMu.root",         "MCNewMuonFull",           1 },
+    {"../Data/NewYYElEl.root",   "MCNewElectronBackground", 0},
+    {"../Data/NewYYMuMu.root", "MCNewMuonBackground",     1 },
+    {"../Data/NewYYPiPi.root", "MCNewPionBackground",     2 },
+
+};
 
 // ----------------------------------------------------------------------------
 // ML tree row
@@ -238,7 +247,7 @@ inline int EtaBin(double eta)
 // ----------------------------------------------------------------------------
 void ProcessSample(const Sample& s)
 {
-    const double mass = s.ParticleType == 1 ? kMuonMass : kElectronMass;
+    const double mass = s.ParticleType == 1 ? kMuonMass : s.ParticleType == 0 ? kElectronMass : kPionMass;
 
     // --- output: ML tree ---
     std::unique_ptr<TFile> mlFile(TFile::Open(Form("../Classifiers/MLData3Type%s.root", s.name.Data()), "RECREATE"));
@@ -329,7 +338,7 @@ void ProcessSample(const Sample& s)
     std::cout << "===========================\n"
               << "End of file: " << s.name << "\n"
               << "Number of events: " << nEvents << "\n"
-              << "Number of " << (s.ParticleType == 1 ? "muons: " : "electrons: ") << nLeptons << "\n"
+              << "Number of " << (s.ParticleType == 1 ? "muons: " : s.ParticleType == 0 ? "electrons: " : "pions: ") << nLeptons << "\n"
               << "===========================" << std::endl;
 
     // --- save output ---

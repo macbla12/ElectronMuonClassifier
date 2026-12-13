@@ -317,10 +317,10 @@ public:
    }
 
    // Returns P(muon)
-   float Predict(std::array<float, 5>& x)
+   float Predict(std::array<float, 7>& x)
    {
       auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-      std::array<int64_t, 2> shape{1, 5};
+      std::array<int64_t, 2> shape{1, 7};
       Ort::Value input = Ort::Value::CreateTensor<float>(mem, x.data(), x.size(), shape.data(), shape.size());
 
       const char* inNames[]  = {fInputName.c_str()};
@@ -347,14 +347,19 @@ inline int YBin(double y)
 // ----------------------------------------------------------------------------
 void TestingMacro()
 {
-    //const std::string name = "TrueData"; const std::string inputFile = "../Data/data23_2trk_moreTCvars.root";
-    const std::string name = "MC_ee";    const std::string inputFile = "../Data/mc_jpsi_ee.root";
+    const std::string name = "TrueData"; const std::string inputFile = "../Data/data23_2trk_moreTCvars.root";
+    //const std::string name = "MC_ee";    const std::string inputFile = "../Data/mc_jpsi_ee.root";
     //const std::string name = "MC_mumu";    const std::string inputFile = "../Data/mc_jpsi_mumu.root";
+    //const std::string name = "MC_pipi";    const std::string inputFile = "../Data/NewYYPiPi.root";
+
     gROOT->SetBatch(kTRUE);
     gErrorIgnoreLevel = kError;
 
+    //RFClassifier classifier("../ONNX/RFMuonElectron.onnx"); const std::string classifierDir = "RF";
+    RFClassifier classifier("../ONNX/XGBMuonElectron.onnx"); const std::string classifierDir = "XGB";
+
    // ---------------- Output file ----------------
-    TFile histFile(Form("Plots/TestingControl/Histograms%s.root", name.c_str()), "RECREATE");
+    TFile histFile(Form("Plots/TestingControl/%s/Histograms%s.root", classifierDir.c_str(), name.c_str()), "RECREATE");
 
    // ---------------- Histograms ----------------
     TDirectory* dKin   = histFile.mkdir("kinematics");
@@ -381,6 +386,7 @@ void TestingMacro()
     TH1D* hResponseMean = Book(dClf, "response_mean",     "RF mean response to experimental data", 50, 0, 1);
     TH1D* hRespOneFound = Book(dClf, "responseOneFound",  "Response (one track matched)",     100, 0, 1);
     TH1D* hRespAmbig    = Book(dClf, "responseAmbiguous", "Response (ambiguous pair)",        100, 0, 1);
+    TH1D* hRespTrackFine = Book(dClf, "response_track_fine","RF response (single track, fine);P(#mu);Tracks",10000, 0.0, 1.0);
 
     ClusterHists allClusters;
     allClusters.Book(dAll);
@@ -407,8 +413,7 @@ void TestingMacro()
     rap[kMuon    ].Book(dRap, "muon_");
 
    // ---------------- Classifier ----------------
-    //RFClassifier classifier("../ONNX/RFMuonElectron.onnx");
-    RFClassifier classifier("../ONNX/XGBMuonElectron.onnx");
+    
 
    // ---------------- Input ----------------
     TChain chain("G2TauTree");
@@ -445,7 +450,7 @@ void TestingMacro()
         double bestDR = -1;
         for (int t = 0; t < int(TopoPt.GetSize()); ++t) {
             if (std::fabs(TopoEta[t]) >= cfg::kMaxClusterEta || TopoPt[t] <= cfg::kMinClusterPt) continue;
-            if (!TopoPass[t]) continue;
+            //if (!TopoPass[t]) continue;
             const double dPhi = TVector2::Phi_mpi_pi(p.Phi() - TopoPhi[t]);
             const double dEta = p.Eta() - TopoEta[t];
             const double dR = std::hypot(dEta, dPhi);
@@ -533,9 +538,10 @@ void TestingMacro()
             eff.Fill(trk[i], cl.found);   // topocluster-finding efficiency (single track)
             if (!cl.found) continue;
 
-            std::array<float, 5> x = {cl.f, cl.emProb, cl.lambda, cl.lambda2, cl.r2};
+            std::array<float, 7> x = {cl.f, cl.emProb, cl.lambda, cl.lambda2, cl.r2, float(trk[i].Eta()), float(trk[i].Pt())};
             response[i] = classifier.Predict(x);
             hResponse->Fill(*response[i]);
+            hRespTrackFine->Fill(*response[i]);
             rap[kAllIdx].Fill(cl, yPair, response[i]);
         }
 

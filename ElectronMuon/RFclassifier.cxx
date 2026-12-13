@@ -10,15 +10,17 @@
 //
 //       #include "RFClassifier.cpp"
 //       RFClassifier clf("RFMuonElectron.onnx");
-//       float pMuon = clf.Predict(f, emProb, lambda, lambda2, r2);
+//       float pMuon = clf.Predict(f, emProb, lambda, lambda2, r2, eta, pT);
 //
-//  INPUT  (5 liczb float, DOKLADNIE w tej kolejnosci, dla JEDNEGO tracka
+//  INPUT  (7 liczb float, DOKLADNIE w tej kolejnosci, dla JEDNEGO tracka
 //          z dopasowanym topoclusterem):
 //          [0] f        = pT_cluster / pT_track
 //          [1] emProb   = topo_cluster_EM_prob
 //          [2] lambda   = topo_cluster_lambda
 //          [3] lambda2  = topo_cluster_lambda2
 //          [4] r2       = topo_cluster_r2
+//          [5] eta       = track_eta (float)
+//          [6] pT        = track_pt (float)
 //
 //  OUTPUT (float):
 //       P(muon) w zakresie [0, 1]
@@ -45,11 +47,11 @@ public:
       fInputName = fSession.GetInputNameAllocated(0, alloc).get();
    }
 
-   // Zwraca P(muon). x = {f, emProb, lambda, lambda2, r2}
-   float Predict(std::array<float, 5>& x)
+   // Zwraca P(muon). x = {f, emProb, lambda, lambda2, r2, eta, pT}
+   float Predict(std::array<float, 7>& x)
    {
       auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-      std::array<int64_t, 2> shape{1, 5};
+      std::array<int64_t, 2> shape{1, 7};
       Ort::Value input = Ort::Value::CreateTensor<float>(mem, x.data(), x.size(), shape.data(), shape.size());
 
       const char* inNames[]  = {fInputName.c_str()};
@@ -59,9 +61,9 @@ public:
    }
 
    // Wygodny przeciazony wariant
-   float Predict(float f, float emProb, float lambda, float lambda2, float r2)
+   float Predict(float f, float emProb, float lambda, float lambda2, float r2, float eta, float pT)
    {
-      std::array<float, 5> x = {f, emProb, lambda, lambda2, r2};
+      std::array<float, 7> x = {f, emProb, lambda, lambda2, r2, eta, pT};
       return Predict(x);
    }
 

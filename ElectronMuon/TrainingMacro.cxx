@@ -56,10 +56,10 @@ struct Sample {
 
 const std::vector<Sample> kSamples = {
     //{"../Data/data23_2trk_moreTCvars.root",     "Data",       true},
-    {"../Data/mc_jpsi_ee.root",         "MCElectronFull",       false},
-    {"../Data/mc_jpsi_mumu.root",       "MCMuonFull",           true },
-    {"../Data/mc_ee_background.root",   "MCElectronBackground", false},
-    {"../Data/mc_mumu_background.root", "MCMuonBackground",     true },
+    {"../Data/NewJPsiElEl.root",         "MCNewElectronFull",       false},
+    {"../Data/NewJPsiMuMu.root",         "MCNewMuonFull",           true },
+    {"../Data/NewYYElEl.root",   "MCNewElectronBackground", false},
+    {"../Data/NewYYMuMu.root", "MCNewMuonBackground",     true },
 };
 
 // ----------------------------------------------------------------------------
@@ -67,7 +67,7 @@ const std::vector<Sample> kSamples = {
 // ----------------------------------------------------------------------------
 struct MLRow {
     Float_t fVariable = 0, emProb = 0, lambda = 0, lambda2 = 0, radius = 0;
-    Float_t etaRange = 0;
+    Float_t Eta = 0 ,pT = 0;
     Bool_t  isMuon = kFALSE;
 };
 
@@ -78,7 +78,8 @@ void BookMLBranches(TTree& t, MLRow& r)
     t.Branch("Cal_Lambda",      &r.lambda,    "Cal_Lambda/F");
     t.Branch("Cal_Lambda2",     &r.lambda2,   "Cal_Lambda2/F");
     t.Branch("Cal_Radius",      &r.radius,    "Cal_Radius/F");
-    t.Branch("EtaRange",        &r.etaRange,  "EtaRange/F");
+    t.Branch("Trk_Eta",         &r.Eta,       "Trk_Eta/F");
+    t.Branch("Trk_pT",          &r.pT,        "Trk_pT/F");
     t.Branch("IsMuon",          &r.isMuon,    "IsMuon/O");
 }
 
@@ -123,7 +124,7 @@ struct Hists {
     // Topoclusters
     TH1D *nTopo, *perp, *fVar, *emProb, *lambda, *lambda2, *radius;
     // Other
-    TH1D *etaRange , *hDR;
+    TH1D *hDR;
 
     TH2D *hDEtaDPhi;
 
@@ -162,7 +163,6 @@ struct Hists {
         hDEtaDPhi = new TH2D(prefix + "_dEta_dPhi", "Track - cluster;#Delta#eta;#Delta#phi;Clusters",
                                60, -kMatchDeltaR, kMatchDeltaR, 60, -kMatchDeltaR, kMatchDeltaR);
 
-        etaRange = book("etaRange", "|#eta| range;range;Leptons", 3, 0.5, 3.5);
     }
 
     void FillCluster(const ClusterVars& c)
@@ -205,7 +205,7 @@ struct TopoReaders {
             h.hDEtaDPhi->Fill(dEta, dPhi);
             h.hDR->Fill(dR);
 
-            if (dR >= kMatchDeltaR || !pass[i]) continue;
+            if (dR >= kMatchDeltaR) continue;
 
             ++c.nMatched;
             if (pt[i] > c.pt) { c.pt = pt[i]; best = i; }
@@ -314,11 +314,11 @@ void ProcessSample(const Sample& s)
             row.lambda    = c.lambda;
             row.lambda2   = c.lambda2;
             row.radius    = c.radius;
-            row.etaRange  = EtaBin(lep.Eta());
+            row.Eta  = lep.Eta();
+            row.pT  = lep.Pt();
             row.isMuon    = s.isMuon;
 
             mlTree->Fill();
-            h.etaRange->Fill(row.etaRange);
             ++nLeptons;
         }
     }
